@@ -1,6 +1,5 @@
-<h1 align="center">RAGVue</h1>
 <p align="center">
-  <strong>Reference-Free &amp; Explainable Diagnostics for RAG Systems</strong>
+  <img src="assets/logo.png" alt="RAGVue logo" width="100%"/>
 </p>
 
 <p align="center">
