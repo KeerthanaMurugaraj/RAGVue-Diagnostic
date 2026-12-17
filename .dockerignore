@@ -1,0 +1,15 @@
+.git
+.venv
+.env
+.env.*
+__pycache__
+*.pyc
+.pytest_cache
+.idea
+.vscode
+.DS_Store
+ragvue/.DS_Store
+saved_reports.json
+rag_advisor_history.json
+rag_advisor_profile.json
+run_registry.json

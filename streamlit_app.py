@@ -25,25 +25,41 @@ def _rf(x, ndigits: int = 2):
 
 API_ENV_VAR = "OPENAI_API_KEY"
 
+def _session_cfg() -> Dict[str, str]:
+    """Per-user session config dict (never shared via process-global os.environ)."""
+    if "ragvue_runtime_cfg" not in st.session_state:
+        st.session_state["ragvue_runtime_cfg"] = {}
+    return st.session_state["ragvue_runtime_cfg"]
+
+
+def _sync_runtime_cfg() -> None:
+    """Bind this browser session's keys/provider to the current thread ContextVar."""
+    from ragvue.src.core.llm_judge import set_runtime_config
+    set_runtime_config(_session_cfg())
+
+
 def have_key() -> bool:
-    return bool(os.getenv(API_ENV_VAR, ""))
+    return bool(get_api_key())
 
 
 def get_api_key() -> str | None:
-    """Priority: session (UI paste) -> env (possibly from .env)."""
-    key = st.session_state.get(API_ENV_VAR)
+    """Priority: per-user session_state -> local process env (e.g. .env)."""
+    key = _session_cfg().get(API_ENV_VAR) or st.session_state.get(API_ENV_VAR)
     if key:
         return key
     return os.getenv(API_ENV_VAR)
 
+
 def set_api_key_temporarily(key: str | None):
-    """Store in session only + make it visible to libs that read os.environ at call time."""
+    """Store in per-user session_state only (never leaks to other users via os.environ)."""
+    cfg = _session_cfg()
     if key:
         st.session_state[API_ENV_VAR] = key
-        os.environ[API_ENV_VAR] = key  # safe: process memory only
+        cfg[API_ENV_VAR] = key
     else:
         st.session_state.pop(API_ENV_VAR, None)
-        os.environ.pop(API_ENV_VAR, None)
+        cfg.pop(API_ENV_VAR, None)
+    _sync_runtime_cfg()
 
 
 from ragvue import load_metrics
@@ -625,12 +641,16 @@ def inject_theme(t):
       p, li, label, .stMarkdown p, .stMarkdown li {{
         font-family: 'Plus Jakarta Sans', system-ui, sans-serif !important;
       }}
-      /* Sidebar text — exclude the collapse/toggle button to avoid garbled arrow glyphs */
+      /* Sidebar text — exclude collapse button & Material icon spans so glyphs never render as raw words like "upload" */
       [data-testid="stSidebar"] p,
       [data-testid="stSidebar"] label,
-      [data-testid="stSidebar"] span:not([data-testid="collapsedControl"] span),
+      [data-testid="stSidebar"] span:not([data-testid="collapsedControl"] span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded),
       [data-testid="stSidebar"] div:not([data-testid="collapsedControl"] div) {{
         font-family: 'Plus Jakarta Sans', system-ui, sans-serif !important;
+      }}
+      [data-testid="stIconMaterial"],
+      .material-symbols-rounded {{
+        font-family: "Material Symbols Rounded", "Material Icons" !important;
       }}
       /* Never touch the collapse/expand arrow button */
       [data-testid="collapsedControl"],
@@ -689,24 +709,55 @@ def inject_theme(t):
         font-family: inherit !important;
       }}
       [data-testid="stSidebar"] .stRadio > div {{ background: transparent !important; }}
-      /* Sidebar input backgrounds */
+      /* Sidebar input backgrounds & placeholders */
       [data-testid="stSidebar"] input,
       [data-testid="stSidebar"] textarea {{
         background: var(--input-bg) !important;
         color: var(--text) !important;
+        -webkit-text-fill-color: var(--text) !important;
         border-color: var(--input-border) !important;
+      }}
+      [data-testid="stSidebar"] input::placeholder,
+      [data-testid="stSidebar"] textarea::placeholder {{
+        color: var(--muted) !important;
+        -webkit-text-fill-color: var(--muted) !important;
+        opacity: 0.9 !important;
       }}
       [data-testid="stSidebar"] [data-baseweb="input"],
       [data-testid="stSidebar"] [data-baseweb="base-input"] {{
         background-color: var(--input-bg) !important;
-        border-color: var(--input-border) !important;
+        border: 1px solid var(--input-border) !important;
       }}
       [data-testid="stSidebar"] [data-baseweb="select"],
       [data-testid="stSidebar"] [data-baseweb="select"] > div {{
         background-color: var(--input-bg) !important;
-        border-color: var(--input-border) !important;
+        border: 1px solid var(--input-border) !important;
+        color: var(--text) !important;
       }}
-      [data-testid="stSidebar"] [data-baseweb="select"] * {{
+      [data-testid="stSidebar"] [data-baseweb="select"] *,
+      [data-testid="stSidebar"] [data-baseweb="select"] svg {{
+        color: var(--text) !important;
+        fill: var(--text) !important;
+      }}
+      /* Selectbox dropdown popover menu (rendered outside sidebar in BaseWeb portal) */
+      [data-baseweb="popover"],
+      [data-baseweb="popover"] > div,
+      [data-baseweb="menu"],
+      ul[role="listbox"] {{
+        background-color: var(--card) !important;
+        border-color: var(--input-border) !important;
+        color: var(--text) !important;
+      }}
+      ul[role="listbox"] li,
+      [role="option"],
+      [role="option"] * {{
+        background-color: var(--card) !important;
+        color: var(--text) !important;
+      }}
+      ul[role="listbox"] li:hover,
+      [role="option"]:hover,
+      [role="option"][aria-selected="true"] {{
+        background-color: var(--chip-bg) !important;
         color: var(--text) !important;
       }}
       /* ── Sidebar section headers ── */
@@ -1870,26 +1921,69 @@ with st.sidebar:
     )
 
     # ── Judge Provider ────────────────────────────────────────────────────────
+    from ragvue.src.core.llm_judge import (
+        OPEN_WEIGHTS_PROVIDERS,
+        get_config_value,
+        has_provider_credentials,
+    )
+
+    _cfg = _session_cfg()
     st.markdown('<div class="sb-section">🧠 Judge Provider</div>', unsafe_allow_html=True)
-    provider_choice = st.radio(
+    _PROVIDER_OPTIONS = [
+        ("openai", "OpenAI (default)"),
+        ("anthropic", "Claude (Anthropic)"),
+        ("mistral", "Mistral API (Ministral)"),
+        ("openrouter", "OpenRouter (Qwen / Ministral)"),
+        ("huggingface", "Hugging Face (Qwen / Mistral)"),
+        ("ollama", "Ollama (Local — Free)"),
+        ("openai_compatible", "Custom OpenAI-Compatible"),
+    ]
+    _provider_keys = [k for k, _ in _PROVIDER_OPTIONS]
+    _provider_labels = [lbl for _, lbl in _PROVIDER_OPTIONS]
+    _cur_provider = (_cfg.get("RAGVUE_JUDGE_PROVIDER") or os.getenv("RAGVUE_JUDGE_PROVIDER", "openai")).lower()
+    _default_idx = _provider_keys.index(_cur_provider) if _cur_provider in _provider_keys else 0
+
+    provider_choice = st.selectbox(
         "LLM judge backend:",
-        ["OpenAI (default)", "Claude (Anthropic)"],
-        index=0 if os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower() != "anthropic" else 1,
-        key="judge_provider_radio",
-        horizontal=True,
-        help="OpenAI uses gpt-4o-mini. Claude uses claude-haiku-4-5 (fast & cheap).",
+        _provider_labels,
+        index=_default_idx,
+        key="judge_provider_select",
+        help="Supports OpenAI, Claude, and open-weights models (Ministral, Qwen) via Mistral API, OpenRouter, Hugging Face, or local Ollama.",
         label_visibility="collapsed",
     )
-    if provider_choice == "Claude (Anthropic)":
-        os.environ["RAGVUE_JUDGE_PROVIDER"] = "anthropic"
+    selected_provider = _provider_keys[_provider_labels.index(provider_choice)]
+    _cfg["RAGVUE_JUDGE_PROVIDER"] = selected_provider
+
+    # Model selector for open-weights providers
+    if selected_provider in OPEN_WEIGHTS_PROVIDERS:
+        _ow_cfg = OPEN_WEIGHTS_PROVIDERS[selected_provider]
+        _preset_models = list(_ow_cfg.get("models", []))
+        _model_choices = _preset_models + ["Custom model ID…"] if _preset_models else ["Custom model ID…"]
+        _chosen_model = st.selectbox(
+            "Judge model",
+            _model_choices,
+            key=f"ow_model_select_{selected_provider}",
+        )
+        if _chosen_model == "Custom model ID…":
+            _custom_model = st.text_input(
+                "Custom model ID",
+                value=str(_ow_cfg.get("default_model", "")),
+                key=f"ow_custom_model_{selected_provider}",
+            ).strip()
+            if _custom_model:
+                _cfg["RAGVUE_JUDGE_MODEL"] = _custom_model
+        else:
+            _cfg["RAGVUE_JUDGE_MODEL"] = _chosen_model
     else:
-        os.environ["RAGVUE_JUDGE_PROVIDER"] = "openai"
+        _cfg.pop("RAGVUE_JUDGE_MODEL", None)
+
+    _sync_runtime_cfg()
 
     # ── API Key ───────────────────────────────────────────────────────────────
-    st.markdown('<div class="sb-section">🔐 API Key</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sb-section">🔐 API Key / Endpoint</div>', unsafe_allow_html=True)
 
-    if provider_choice == "Claude (Anthropic)":
-        _ant_ok = bool(os.getenv("ANTHROPIC_API_KEY"))
+    if selected_provider == "anthropic":
+        _ant_ok = bool(get_config_value("ANTHROPIC_API_KEY"))
         st.markdown(
             f'<div class="status-pill {"status-ok" if _ant_ok else "status-err"}">'
             f'{"✅ Anthropic key found" if _ant_ok else "❌ Anthropic key missing"}</div>',
@@ -1897,28 +1991,91 @@ with st.sidebar:
         )
         ui_ant_key = st.text_input(
             "ANTHROPIC_API_KEY", type="password",
-            placeholder="sk-ant-… (not stored)", key="anthropic_key_input",
+            placeholder="sk-ant-… (session-only)", key="anthropic_key_input",
             label_visibility="collapsed",
         )
         ant_cols = st.columns(2)
         def _use_anthropic_key():
             k = st.session_state.get("anthropic_key_input", "").strip()
+            c = _session_cfg()
             if k:
-                os.environ["ANTHROPIC_API_KEY"] = k
+                c["ANTHROPIC_API_KEY"] = k
                 st.session_state["anthropic_key_message"] = "set"
             else:
-                os.environ.pop("ANTHROPIC_API_KEY", None)
+                c.pop("ANTHROPIC_API_KEY", None)
                 st.session_state["anthropic_key_message"] = "empty"
+            _sync_runtime_cfg()
         def _forget_anthropic_key():
-            os.environ.pop("ANTHROPIC_API_KEY", None)
+            _session_cfg().pop("ANTHROPIC_API_KEY", None)
             st.session_state["anthropic_key_input"] = ""
             st.session_state["anthropic_key_message"] = "cleared"
+            _sync_runtime_cfg()
         ant_cols[0].button("Use key", on_click=_use_anthropic_key, key="ant_use_btn", use_container_width=True)
         ant_cols[1].button("Forget", on_click=_forget_anthropic_key, key="ant_forget_btn", use_container_width=True)
         ant_msg = st.session_state.get("anthropic_key_message")
         if ant_msg == "set":   st.success("Key set for this session.")
         elif ant_msg == "cleared": st.info("Key cleared.")
         elif ant_msg == "empty":   st.warning("No key entered.")
+    elif selected_provider in OPEN_WEIGHTS_PROVIDERS:
+        _ow_cfg = OPEN_WEIGHTS_PROVIDERS[selected_provider]
+        _key_env = str(_ow_cfg["api_key_env"])
+        _requires_key = bool(_ow_cfg.get("requires_key", True))
+        _base_env = _ow_cfg.get("base_url_env")
+
+        if _base_env:
+            _cur_base = get_config_value(str(_base_env)) or str(_ow_cfg.get("base_url", ""))
+            _new_base = st.text_input(
+                f"{_base_env}",
+                value=_cur_base,
+                placeholder="http://localhost:11434/v1",
+                key=f"ow_base_{selected_provider}",
+            ).strip()
+            if _new_base:
+                _cfg[str(_base_env)] = _new_base
+                _sync_runtime_cfg()
+
+        if _requires_key:
+            _ow_ok = bool(get_config_value(_key_env))
+            st.markdown(
+                f'<div class="status-pill {"status-ok" if _ow_ok else "status-err"}">'
+                f'{"✅ " + _key_env + " found" if _ow_ok else "❌ " + _key_env + " missing"}</div>',
+                unsafe_allow_html=True,
+            )
+            st.text_input(
+                _key_env, type="password",
+                placeholder=f"Paste {_key_env}… (session-only)",
+                key=f"ow_key_input_{selected_provider}",
+                label_visibility="collapsed",
+            )
+            ow_cols = st.columns(2)
+            def _use_ow_key(env_name=_key_env, prov=selected_provider):
+                k = st.session_state.get(f"ow_key_input_{prov}", "").strip()
+                c = _session_cfg()
+                if k:
+                    c[env_name] = k
+                    st.session_state[f"ow_msg_{prov}"] = "set"
+                else:
+                    c.pop(env_name, None)
+                    st.session_state[f"ow_msg_{prov}"] = "empty"
+                _sync_runtime_cfg()
+            def _forget_ow_key(env_name=_key_env, prov=selected_provider):
+                _session_cfg().pop(env_name, None)
+                st.session_state[f"ow_key_input_{prov}"] = ""
+                st.session_state[f"ow_msg_{prov}"] = "cleared"
+                _sync_runtime_cfg()
+            ow_cols[0].button("Use key", on_click=_use_ow_key, key=f"ow_use_{selected_provider}", use_container_width=True)
+            ow_cols[1].button("Forget", on_click=_forget_ow_key, key=f"ow_forget_{selected_provider}", use_container_width=True)
+            _ow_msg = st.session_state.get(f"ow_msg_{selected_provider}")
+            if _ow_msg == "set": st.success("Key set for this session.")
+            elif _ow_msg == "cleared": st.info("Key cleared.")
+            elif _ow_msg == "empty": st.warning("No key entered.")
+        else:
+            st.markdown(
+                '<div class="status-pill status-ok">✅ No API key required (local / custom)</div>',
+                unsafe_allow_html=True,
+            )
+            if selected_provider == "ollama":
+                st.caption("Make sure Ollama is running locally (e.g. `ollama pull qwen3:8b`).")
     else:
         _oai_ok = bool(get_api_key())
         st.markdown(
@@ -1928,7 +2085,7 @@ with st.sidebar:
         )
         ui_key = st.text_input(
             API_ENV_VAR, type="password",
-            placeholder="sk-… (not stored)", key="api_key_input",
+            placeholder="sk-… (session-only)", key="api_key_input",
             label_visibility="collapsed",
         )
         cols = st.columns(2)
@@ -2265,13 +2422,14 @@ with tab_eval:
         start_time = time.perf_counter()
         status_box.info("Starting evaluation... this may take a while depending on your dataset and API speed.")
         # 🔐 Make sure we actually have a key before doing anything
-        _active_provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
-        if _active_provider == "anthropic":
-            if not os.getenv("ANTHROPIC_API_KEY"):
-                st.error("No Anthropic API key found. Paste it in the left sidebar and click **'Use in this session'** first.")
-                st.stop()
-        elif not get_api_key():
-            st.error("No API key found. Paste it in the left sidebar and click **'Use in this session'** first.")
+        from ragvue.src.core.llm_judge import get_active_provider as _get_prov, has_provider_credentials as _has_creds
+        _sync_runtime_cfg()
+        _active_provider = _get_prov()
+        if not _has_creds(_active_provider):
+            st.error(
+                f"No API key found for provider **{_active_provider}**. "
+                "Paste it in the left sidebar and click **'Use key'** first."
+            )
             st.stop()
         try:
             if "uploaded_items" in st.session_state:
@@ -3298,15 +3456,11 @@ and helps you form one focused hypothesis to test at a time — moving you from 
                 with st.chat_message("assistant"):
                     with st.spinner("Analysing image…"):
                         try:
-                            from ragvue.src.core.llm_judge import call_judge_vision, ensure_env
+                            from ragvue.src.core.llm_judge import call_judge_vision, ensure_env, use_runtime_config
                             ensure_env()
-                            _prev_p = os.environ.get("RAGVUE_JUDGE_PROVIDER")
-                            os.environ["RAGVUE_JUDGE_PROVIDER"] = _adv_provider
-                            try:
+                            _sync_runtime_cfg()
+                            with use_runtime_config({"RAGVUE_JUDGE_PROVIDER": _adv_provider}):
                                 _response = call_judge_vision(_llm_msgs_v, _img_b64, _media_type, _file_question, model=_adv_model, temperature=0.7)
-                            finally:
-                                if _prev_p is None: os.environ.pop("RAGVUE_JUDGE_PROVIDER", None)
-                                else: os.environ["RAGVUE_JUDGE_PROVIDER"] = _prev_p
                         except Exception as _e:
                             _response = f"Vision analysis failed. Error: `{_e}`"
                     st.markdown(_response)
@@ -3375,22 +3529,18 @@ and helps you form one focused hypothesis to test at a time — moving you from 
                 _llm_msgs.append({"role": _m["role"], "content": _m["content"]})
             with st.chat_message("assistant"):
                 try:
-                    from ragvue.src.core.llm_judge import call_judge_text_stream, ensure_env
+                    from ragvue.src.core.llm_judge import call_judge_text_stream, ensure_env, use_runtime_config
                     ensure_env()
-                    _prev_p = os.environ.get("RAGVUE_JUDGE_PROVIDER")
-                    os.environ["RAGVUE_JUDGE_PROVIDER"] = _adv_provider
+                    _sync_runtime_cfg()
                     def _safe_stream(_gen):
                         try:
                             yield from _gen
                         except Exception as _se:
                             yield f"\n\n⚠️ Stream interrupted: `{_se}`"
-                    try:
+                    with use_runtime_config({"RAGVUE_JUDGE_PROVIDER": _adv_provider}):
                         _response = st.write_stream(_safe_stream(
                             call_judge_text_stream(_llm_msgs, model=_adv_model, temperature=0.7)
                         ))
-                    finally:
-                        if _prev_p is None: os.environ.pop("RAGVUE_JUDGE_PROVIDER", None)
-                        else: os.environ["RAGVUE_JUDGE_PROVIDER"] = _prev_p
                 except Exception as _e:
                     _response = f"Sorry, I couldn't reach the LLM. Error: `{_e}`\n\nMake sure your API key is set in the sidebar."
                     st.markdown(_response)

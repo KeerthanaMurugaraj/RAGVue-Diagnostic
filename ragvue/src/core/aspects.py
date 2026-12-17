@@ -40,7 +40,7 @@ def extract_aspects_from_question_llm(
     """
     model = model or DEFAULT_MODEL
     provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
-    if provider != "anthropic":
+    if provider == "openai":
         client = client or get_openai_client()
 
     system_prompt = (

@@ -1,24 +1,144 @@
 """Provider-agnostic LLM judge for RAGVue metrics.
 
-Set RAGVUE_JUDGE_PROVIDER=anthropic to use Claude models instead of OpenAI.
-Default provider: openai.
+Supported values for RAGVUE_JUDGE_PROVIDER:
+  openai (default)   OpenAI API (OPENAI_API_KEY, optional OPENAI_BASE_URL)
+  anthropic          Anthropic Claude API (ANTHROPIC_API_KEY)
+  mistral            Mistral API — Ministral & Mistral Small (MISTRAL_API_KEY)
+  openrouter         OpenRouter — Qwen, Ministral, Llama, etc. (OPENROUTER_API_KEY)
+  huggingface        Hugging Face Inference Router (HF_TOKEN)
+  ollama             Local Ollama server — 100% free/private (OLLAMA_BASE_URL)
+  openai_compatible  Any custom OpenAI-compatible server (RAGVUE_BASE_URL, RAGVUE_API_KEY)
 
-Environment variables:
-  RAGVUE_JUDGE_PROVIDER   openai (default) | anthropic
-  OPENAI_API_KEY          Required for openai provider
-  ANTHROPIC_API_KEY       Required for anthropic provider
-  OPENAI_BASE_URL         Optional OpenAI base URL override
+Optional model override:
+  RAGVUE_JUDGE_MODEL  Overrides the active provider's default model.
 """
 from __future__ import annotations
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
+import re
 from pathlib import Path
-from typing import List
+from typing import Dict, List
+
+
+# ── Per-session / per-request runtime config (safe for multi-user cloud apps) ─
+
+_RUNTIME_CONFIG: ContextVar[Dict[str, str] | None] = ContextVar(
+    "ragvue_runtime_config", default=None
+)
+
+
+def set_runtime_config(config: Dict[str, str] | None) -> None:
+    """Bind provider/key overrides to the current thread/async context only (never mutates os.environ)."""
+    _RUNTIME_CONFIG.set(dict(config) if config is not None else None)
+
+
+@contextmanager
+def use_runtime_config(overrides: Dict[str, str]):
+    """Temporarily merge key/provider overrides into the current context only."""
+    base = dict(_RUNTIME_CONFIG.get() or {})
+    base.update({k: v for k, v in overrides.items() if v is not None})
+    token = _RUNTIME_CONFIG.set(base)
+    try:
+        yield
+    finally:
+        _RUNTIME_CONFIG.reset(token)
+
+
+def get_config_value(key: str, default: str = "") -> str:
+    """Read a config value from the active session ContextVar first, then os.environ."""
+    ctx = _RUNTIME_CONFIG.get()
+    if ctx is not None and key in ctx:
+        return ctx[key]
+    return os.getenv(key, default)
+
+
+# ── Open-weights / OpenAI-compatible provider registry ─────────────────────────
+
+OPEN_WEIGHTS_PROVIDERS: Dict[str, Dict[str, object]] = {
+    "mistral": {
+        "label": "Mistral API (Ministral)",
+        "base_url": "https://api.mistral.ai/v1",
+        "api_key_env": "MISTRAL_API_KEY",
+        "requires_key": True,
+        "default_model": "ministral-8b-latest",
+        "models": [
+            "ministral-8b-latest",
+            "ministral-3b-latest",
+            "mistral-small-latest",
+        ],
+    },
+    "openrouter": {
+        "label": "OpenRouter (Qwen / Ministral)",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY",
+        "requires_key": True,
+        "default_model": "qwen/qwen3-8b",
+        "models": [
+            "qwen/qwen3-8b",
+            "qwen/qwen-2.5-72b-instruct",
+            "mistralai/ministral-8b",
+        ],
+    },
+    "huggingface": {
+        "label": "Hugging Face (Qwen / Mistral)",
+        "base_url": "https://router.huggingface.co/v1",
+        "api_key_env": "HF_TOKEN",
+        "requires_key": True,
+        "default_model": "Qwen/Qwen2.5-7B-Instruct",
+        "models": [
+            "Qwen/Qwen2.5-7B-Instruct",
+            "Qwen/Qwen3-8B",
+            "mistralai/Mistral-Small-24B-Instruct-2501",
+        ],
+    },
+    "ollama": {
+        "label": "Ollama (Local — Free)",
+        "base_url": "http://localhost:11434/v1",
+        "base_url_env": "OLLAMA_BASE_URL",
+        "api_key_env": "OLLAMA_API_KEY",
+        "requires_key": False,
+        "default_model": "qwen3:8b",
+        "models": [
+            "qwen3:8b",
+            "qwen2.5:7b",
+            "ministral-3:8b",
+        ],
+    },
+    "openai_compatible": {
+        "label": "Custom OpenAI-Compatible",
+        "base_url": "",
+        "base_url_env": "RAGVUE_BASE_URL",
+        "api_key_env": "RAGVUE_API_KEY",
+        "requires_key": False,
+        "default_model": "qwen3:8b",
+        "models": [],
+    },
+}
+
+_ALL_KEY_ENVS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "MISTRAL_API_KEY",
+    "OPENROUTER_API_KEY",
+    "HF_TOKEN",
+    "RAGVUE_API_KEY",
+)
+
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _strip_think_tags(text: str) -> str:
+    """Remove <think>...</think> reasoning blocks emitted by models like Qwen 3."""
+    if not text:
+        return ""
+    return _THINK_TAG_RE.sub("", text).strip()
 
 
 # ── Env loading ──────────────────────────────────────────────────────────────
 
 def ensure_env() -> None:
-    """Load API keys from .env files (both OPENAI_API_KEY and ANTHROPIC_API_KEY)."""
+    """Load API keys from .env files for all supported providers."""
     try:
         from dotenv import load_dotenv, find_dotenv
         load_dotenv(find_dotenv(filename=".env", usecwd=True), override=True)
@@ -28,7 +148,7 @@ def ensure_env() -> None:
     except Exception:
         pass
     # Fallback: raw line parse
-    for key_name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    for key_name in _ALL_KEY_ENVS:
         if not os.getenv(key_name):
             for p in [
                 Path.cwd() / ".env",
@@ -46,23 +166,73 @@ def ensure_env() -> None:
 
 # ── Provider helpers ─────────────────────────────────────────────────────────
 
+def get_active_provider() -> str:
+    return get_config_value("RAGVUE_JUDGE_PROVIDER", "openai").strip().lower() or "openai"
+
+
+def has_provider_credentials(provider: str | None = None) -> bool:
+    """Return True if the active (or specified) provider has its required key/config."""
+    p = (provider or get_active_provider()).lower()
+    if p == "anthropic":
+        return bool(get_config_value("ANTHROPIC_API_KEY"))
+    if p in OPEN_WEIGHTS_PROVIDERS:
+        cfg = OPEN_WEIGHTS_PROVIDERS[p]
+        if not cfg.get("requires_key", True):
+            return True
+        return bool(get_config_value(str(cfg["api_key_env"])))
+    return bool(get_config_value("OPENAI_API_KEY"))
+
+
 def default_model() -> str:
-    """Return the default model for the active provider."""
-    provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
-    return "claude-haiku-4-5-20251001" if provider == "anthropic" else "gpt-4o-mini"
+    """Return the default model for the active provider (respects RAGVUE_JUDGE_MODEL)."""
+    override = get_config_value("RAGVUE_JUDGE_MODEL", "").strip()
+    if override:
+        return override
+    provider = get_active_provider()
+    if provider == "anthropic":
+        return "claude-haiku-4-5-20251001"
+    if provider in OPEN_WEIGHTS_PROVIDERS:
+        return str(OPEN_WEIGHTS_PROVIDERS[provider]["default_model"])
+    return "gpt-4o-mini"
+
+
+def _resolve_openai_client_kwargs(provider: str) -> tuple[str, str | None]:
+    """Return (api_key, base_url) for OpenAI or any OpenAI-compatible open-weights provider."""
+    if provider in OPEN_WEIGHTS_PROVIDERS:
+        cfg = OPEN_WEIGHTS_PROVIDERS[provider]
+        base_url_env = cfg.get("base_url_env")
+        base_url = (
+            (get_config_value(str(base_url_env)) if base_url_env else "")
+            or get_config_value("OPENAI_BASE_URL")
+            or str(cfg.get("base_url", ""))
+            or None
+        )
+        key_env = str(cfg["api_key_env"])
+        api_key = get_config_value(key_env) or ("" if cfg.get("requires_key", True) else "ollama")
+        return api_key, base_url
+
+    return get_config_value("OPENAI_API_KEY") or "", get_config_value("OPENAI_BASE_URL") or None
+
+
+def get_openai_compatible_client(provider: str | None = None):
+    """Instantiate an OpenAI SDK client configured for the active provider."""
+    from openai import OpenAI
+    p = (provider or get_active_provider()).lower()
+    api_key, base_url = _resolve_openai_client_kwargs(p)
+    return OpenAI(api_key=api_key, base_url=base_url)
 
 
 def call_judge(messages: List[dict], model: str | None = None, temperature: float = 0.0) -> str:
     """Call the LLM judge and return the raw text response (JSON mode).
 
-    Routes to OpenAI or Anthropic based on RAGVUE_JUDGE_PROVIDER.
-    OpenAI uses response_format=json_object; Anthropic relies on prompt instructions.
+    Routes to OpenAI, Anthropic, or Open-Weights OpenAI-compatible providers
+    based on RAGVUE_JUDGE_PROVIDER.
     """
-    provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
+    provider = get_active_provider()
     m = model or default_model()
     if provider == "anthropic":
         return _call_anthropic(messages, m, temperature)
-    return _call_openai(messages, m, temperature)
+    return _call_openai(messages, m, temperature, provider=provider)
 
 
 def call_judge_text(messages: List[dict], model: str | None = None, temperature: float = 0.0) -> str:
@@ -70,11 +240,11 @@ def call_judge_text(messages: List[dict], model: str | None = None, temperature:
 
     Used for non-JSON outputs such as aspect extraction.
     """
-    provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
+    provider = get_active_provider()
     m = model or default_model()
     if provider == "anthropic":
         return _call_anthropic(messages, m, temperature)
-    return _call_openai_text(messages, m, temperature)
+    return _call_openai_text(messages, m, temperature, provider=provider)
 
 
 def call_judge_vision(
@@ -88,51 +258,66 @@ def call_judge_vision(
     """Call the LLM judge with an image attachment (vision).
 
     Injects image + user_text as the final user message.
-    Supports both OpenAI and Anthropic vision APIs.
+    Supports OpenAI, Anthropic, and OpenAI-compatible vision APIs.
     """
-    provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
+    provider = get_active_provider()
     m = model or default_model()
-
-    # All prior messages except the final turn
-    prior = [msg for msg in messages if msg["role"] != "user" or msg == messages[0]]
-    # Use everything up to (not including) the image turn as context
     context_msgs = list(messages)
 
     if provider == "anthropic":
         return _call_anthropic_vision(context_msgs, image_b64, media_type, user_text, m, temperature)
-    return _call_openai_vision(context_msgs, image_b64, media_type, user_text, m, temperature)
+    return _call_openai_vision(context_msgs, image_b64, media_type, user_text, m, temperature, provider=provider)
 
 
 # ── Provider implementations ─────────────────────────────────────────────────
 
-def _call_openai(messages: List[dict], model: str, temperature: float) -> str:
-    from openai import OpenAI
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL") or None,
-    )
+def _call_openai(
+    messages: List[dict],
+    model: str,
+    temperature: float,
+    provider: str = "openai",
+) -> str:
+    client = get_openai_compatible_client(provider)
+    try:
+        out = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            response_format={"type": "json_object"},
+        )
+    except Exception as exc:
+        # Some open-weights endpoints reject response_format=json_object;
+        # retry cleanly without it while keeping OpenAI errors untouched.
+        if provider == "openai":
+            raise
+        err_msg = str(exc).lower()
+        if "response_format" in err_msg or "json_object" in err_msg or "400" in err_msg:
+            out = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+            )
+        else:
+            raise
+    content = out.choices[0].message.content or ""
+    return _strip_think_tags(content) if provider != "openai" else content
+
+
+def _call_openai_text(
+    messages: List[dict],
+    model: str,
+    temperature: float,
+    provider: str = "openai",
+) -> str:
+    """OpenAI / OpenAI-compatible call without JSON response_format."""
+    client = get_openai_compatible_client(provider)
     out = client.chat.completions.create(
         model=model,
         messages=messages,
         temperature=temperature,
-        response_format={"type": "json_object"},
     )
-    return out.choices[0].message.content or ""
-
-
-def _call_openai_text(messages: List[dict], model: str, temperature: float) -> str:
-    """OpenAI call without JSON response_format (for free-text outputs)."""
-    from openai import OpenAI
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL") or None,
-    )
-    out = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=temperature,
-    )
-    return out.choices[0].message.content or ""
+    content = out.choices[0].message.content or ""
+    return _strip_think_tags(content) if provider != "openai" else content
 
 
 def _call_anthropic(messages: List[dict], model: str, temperature: float) -> str:
@@ -146,7 +331,7 @@ def _call_anthropic(messages: List[dict], model: str, temperature: float) -> str
         else:
             user_messages.append({"role": m["role"], "content": m["content"]})
 
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client = anthropic.Anthropic(api_key=get_config_value("ANTHROPIC_API_KEY"))
     kwargs: dict = {
         "model": model,
         "max_tokens": 2048,
@@ -160,13 +345,15 @@ def _call_anthropic(messages: List[dict], model: str, temperature: float) -> str
 
 
 def _call_openai_vision(
-    messages: List[dict], image_b64: str, media_type: str, user_text: str, model: str, temperature: float
+    messages: List[dict],
+    image_b64: str,
+    media_type: str,
+    user_text: str,
+    model: str,
+    temperature: float,
+    provider: str = "openai",
 ) -> str:
-    from openai import OpenAI
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL") or None,
-    )
+    client = get_openai_compatible_client(provider)
     msgs = [m for m in messages if m["role"] == "system"]
     for m in messages:
         if m["role"] != "system":
@@ -179,7 +366,8 @@ def _call_openai_vision(
         ],
     })
     out = client.chat.completions.create(model=model, messages=msgs, temperature=temperature)
-    return out.choices[0].message.content or ""
+    content = out.choices[0].message.content or ""
+    return _strip_think_tags(content) if provider != "openai" else content
 
 
 def _call_anthropic_vision(
@@ -200,7 +388,7 @@ def _call_anthropic_vision(
             {"type": "text", "text": user_text},
         ],
     })
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client = anthropic.Anthropic(api_key=get_config_value("ANTHROPIC_API_KEY"))
     kwargs: dict = {
         "model": model,
         "max_tokens": 2048,
@@ -218,23 +406,24 @@ def _call_anthropic_vision(
 def call_judge_text_stream(messages: List[dict], model: str | None = None, temperature: float = 0.7):
     """Streaming version of call_judge_text. Yields text chunks as a generator.
 
-    Routes to OpenAI or Anthropic based on RAGVUE_JUDGE_PROVIDER.
+    Routes to OpenAI, Anthropic, or Open-Weights providers based on RAGVUE_JUDGE_PROVIDER.
     """
-    provider = os.getenv("RAGVUE_JUDGE_PROVIDER", "openai").lower()
+    provider = get_active_provider()
     m = model or default_model()
     if provider == "anthropic":
         yield from _call_anthropic_stream(messages, m, temperature)
     else:
-        yield from _call_openai_text_stream(messages, m, temperature)
+        yield from _call_openai_text_stream(messages, m, temperature, provider=provider)
 
 
-def _call_openai_text_stream(messages: List[dict], model: str, temperature: float):
-    """OpenAI streaming call — yields text delta chunks."""
-    from openai import OpenAI
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL") or None,
-    )
+def _call_openai_text_stream(
+    messages: List[dict],
+    model: str,
+    temperature: float,
+    provider: str = "openai",
+):
+    """OpenAI / OpenAI-compatible streaming call — yields text delta chunks."""
+    client = get_openai_compatible_client(provider)
     stream = client.chat.completions.create(
         model=model,
         messages=messages,
@@ -257,7 +446,7 @@ def _call_anthropic_stream(messages: List[dict], model: str, temperature: float)
             system_msg = m["content"]
         else:
             user_messages.append({"role": m["role"], "content": m["content"]})
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client = anthropic.Anthropic(api_key=get_config_value("ANTHROPIC_API_KEY"))
     kwargs: dict = {
         "model": model,
         "max_tokens": 2048,
