@@ -8,3 +8,16 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+.venv/
+.pytest_cache/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+
+# Local runtime state
+saved_reports.json
+rag_advisor_history.json
+rag_advisor_profile.json
+run_registry.json

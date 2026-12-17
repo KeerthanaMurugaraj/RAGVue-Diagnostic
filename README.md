@@ -12,7 +12,7 @@ It provides **interpretable diagnostics** across **retrieval**, **answer quality
 - 🔧 **Multiple Interfaces** — two layers, each with the right scope:
   - *Evaluation engine*: Python API · CLI (`ragvue-cli`, `ragvue-py`) · FastAPI REST API
   - *Interactive analysis*: Streamlit UI (history, comparison, longitudinal, diagnostics)
-- 🧠 **Multi-LLM Judge Backend** — OpenAI (default) or Anthropic Claude, switchable per run
+- 🧠 **Multi-LLM Judge Backend** — OpenAI (default), Anthropic Claude, and **open-weights models** (Ministral, Qwen) via Mistral API, OpenRouter, Hugging Face, or local Ollama, switchable per run
 
 
 <table border="0" cellspacing="0" cellpadding="8" style="border:none;border-collapse:collapse;">
@@ -65,24 +65,43 @@ pip install -e ".[local]"               # + local metrics (scikit-learn)
 pip install -e ".[api]"                 # + FastAPI REST server
 pip install -e ".[all]"                 # everything
 ```
-### Set up API keys
+### Set up API keys & Judge Providers
 
-RAGVue uses LLMs for evaluation. It supports **OpenAI** (default) and **Anthropic Claude** as judge backends.
+RAGVue supports **OpenAI** (default), **Anthropic Claude**, and **open-weights models (Ministral, Qwen, etc.)** via **Mistral API**, **OpenRouter**, **Hugging Face Inference Router**, **local Ollama**, or any custom OpenAI-compatible server — with zero extra dependencies!
 
 Create a **.env** file in the root directory and add the key(s) for the provider you want to use:
-```
-# For OpenAI (default)
-OPENAI_API_KEY = <your-key-here>
-
-# For Claude/Anthropic (optional)
-ANTHROPIC_API_KEY = <your-key-here>
-```
-
-To switch to Claude:
 ```bash
-export RAGVUE_JUDGE_PROVIDER=anthropic   # or set in .env
+# OpenAI (default — gpt-4o-mini)
+OPENAI_API_KEY=<your-key-here>
+
+# Anthropic Claude (claude-haiku-4-5-20251001)
+ANTHROPIC_API_KEY=<your-key-here>
+
+# Open-weights providers (optional)
+MISTRAL_API_KEY=<your-key-here>      # Ministral / Mistral Small
+OPENROUTER_API_KEY=<your-key-here>   # Qwen 3 / Qwen 2.5 / Ministral
+HF_TOKEN=<your-hf-token>             # Hugging Face Inference Router
+# Ollama (local, 100% free — no API key needed; optional custom URL):
+# OLLAMA_BASE_URL=http://localhost:11434/v1
 ```
-Or select it in the Streamlit sidebar. Default provider is OpenAI (`gpt-4o-mini`); Claude uses `claude-haiku-4-5-20251001` by default.
+
+Switch providers (and optionally override the model) via environment variables or the Streamlit sidebar:
+```bash
+export RAGVUE_JUDGE_PROVIDER=mistral          # openai | anthropic | mistral | openrouter | huggingface | ollama | openai_compatible
+export RAGVUE_JUDGE_MODEL=ministral-8b-latest # optional model override (e.g. qwen3:8b, qwen/qwen3-8b)
+```
+
+| Provider (`RAGVUE_JUDGE_PROVIDER`) | Default Model | Presets / Examples | Key Env Var |
+|---|---|---|---|
+| `openai` *(default)* | `gpt-4o-mini` | `gpt-4o-mini`, `gpt-4o` | `OPENAI_API_KEY` |
+| `anthropic` | `claude-haiku-4-5-20251001` | `claude-haiku-4-5-20251001`, `claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
+| `mistral` | `ministral-8b-latest` | `ministral-8b-latest`, `ministral-3b-latest`, `mistral-small-latest` | `MISTRAL_API_KEY` |
+| `openrouter` | `qwen/qwen3-8b` | `qwen/qwen3-8b`, `qwen/qwen-2.5-72b-instruct`, `mistralai/ministral-8b` | `OPENROUTER_API_KEY` |
+| `huggingface` | `Qwen/Qwen2.5-7B-Instruct` | `Qwen/Qwen2.5-7B-Instruct`, `Qwen/Qwen3-8B`, `mistralai/Mistral-Small-24B-Instruct-2501` | `HF_TOKEN` |
+| `ollama` | `qwen3:8b` | `qwen3:8b`, `qwen2.5:7b`, `ministral-3:8b` | *None (local)* |
+| `openai_compatible` | `qwen3:8b` | Any vLLM / LM Studio / Together / Groq model | `RAGVUE_API_KEY` *(optional)* |
+
+*(Qwen 3 `<think>...</think>` blocks are automatically stripped before JSON metric parsing, and endpoints that don't support `response_format=json_object` fall back cleanly.)*
 
 The RAG Advisor chat offers a separate model selector with six options across both providers:
 
@@ -180,8 +199,8 @@ streamlit run streamlit_app.py
 #### Features
 - Upload JSONL files
 - Manual & Agentic metric selection
-- **Judge provider selector** — switch between OpenAI and Claude directly from the sidebar
-- API key input (OpenAI or Anthropic, depending on selected provider)
+- **Judge provider & model selector** — switch between OpenAI, Claude, and open-weights models (Ministral, Qwen via Mistral API, OpenRouter, Hugging Face, local Ollama, or custom OpenAI-compatible servers) directly from the sidebar
+- Session-isolated API key input (stored per user session — never leaks across users on shared cloud deployments)
 - Global summary dashboard
 - Individual case-level diagnostic views
 - Multi-format export (JSON, Markdown, CSV, HTML)
