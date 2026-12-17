@@ -1,0 +1,2 @@
+# Used by Streamlit Community Cloud to install RAGVue with UI, local metrics, and Anthropic/open-weights extras
+-e .[ui,local,anthropic]
