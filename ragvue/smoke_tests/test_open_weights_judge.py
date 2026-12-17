@@ -108,3 +108,15 @@ def test_runtime_config_isolates_concurrent_users(monkeypatch):
     assert results["bob"] == ("mistral", "", "ms-bob")
     assert os.getenv("OPENAI_API_KEY") is None
     assert os.getenv("MISTRAL_API_KEY") is None
+
+
+def test_streamlit_app_never_writes_user_keys_to_os_environ():
+    """Guardrail: streamlit_app.py must never mutate process-global os.environ."""
+    import re
+    from pathlib import Path
+
+    app_src = Path(__file__).resolve().parents[2] / "streamlit_app.py"
+    text = app_src.read_text(encoding="utf-8")
+    assert re.search(r"os\.environ\[", text) is None, "Found unsafe os.environ[...] write in streamlit_app.py!"
+    assert "def _get_storage_dir()" in text
+    assert "ragvue_sessions" in text

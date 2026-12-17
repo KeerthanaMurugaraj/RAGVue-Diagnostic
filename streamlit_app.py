@@ -67,13 +67,37 @@ from ragvue import ReportBuilder
 from ragvue import evaluate as pkg_evaluate
 from ragvue import AgenticOrchestrator
 
+# ── Per-session storage isolation on shared cloud hosts ───────────────────────
+def _get_storage_dir() -> Path:
+    """Use a private per-browser-session temp folder on cloud hosts (Streamlit Cloud / HF Spaces / Render),
+    while keeping local `./` persistence when running on your own machine."""
+    is_cloud = bool(
+        os.getenv("STREAMLIT_SHARING_MODE")
+        or os.getenv("SPACE_ID")
+        or os.getenv("RENDER")
+        or os.getenv("RAGVUE_CLOUD_MODE") == "1"
+        or str(Path.cwd()).startswith("/mount/src")
+    )
+    if not is_cloud:
+        return Path(".")
+    import secrets
+    import tempfile
+    if "ragvue_session_uid" not in st.session_state:
+        st.session_state["ragvue_session_uid"] = secrets.token_hex(16)
+    session_dir = Path(tempfile.gettempdir()) / "ragvue_sessions" / st.session_state["ragvue_session_uid"]
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir
+
+
+_STORAGE_DIR = _get_storage_dir()
+
 # ── Report history ────────────────────────────────────────────────────────────
-REPORTS_PATH = Path("saved_reports.json")
+REPORTS_PATH = _STORAGE_DIR / "saved_reports.json"
 MAX_HISTORY = 10
 
 # ── RAG Advisor ───────────────────────────────────────────────────────────────
-ADVISOR_HISTORY_PATH  = Path("rag_advisor_history.json")
-ADVISOR_PROFILE_PATH  = Path("rag_advisor_profile.json")
+ADVISOR_HISTORY_PATH  = _STORAGE_DIR / "rag_advisor_history.json"
+ADVISOR_PROFILE_PATH  = _STORAGE_DIR / "rag_advisor_profile.json"
 ADVISOR_MAX_TURNS     = 20
 
 _ADVISOR_BASE_PROMPT = """You are RAG Advisor, an expert research thinking partner embedded in RAGVue — a reference-free evaluation framework for Retrieval-Augmented Generation systems. You have complete, detailed knowledge of every RAGVue metric, what each score means at different thresholds, how to map combinations of scores to specific RAG failure modes, and what concrete next steps to recommend in each case.
@@ -474,7 +498,7 @@ def _save_to_history(report: dict, label: str) -> None:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 # ── Longitudinal run registry ─────────────────────────────────────────────────
-RUN_REGISTRY_PATH = Path("run_registry.json")
+RUN_REGISTRY_PATH = _STORAGE_DIR / "run_registry.json"
 
 def _append_to_registry(summary: dict, label: str, version: str = "", notes: str = "") -> None:
     """Append a lightweight run entry (summary only) to the registry — no cap."""
