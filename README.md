@@ -2,6 +2,12 @@
   <img src="assets/logo.png" alt="RAGVue logo" width="700"/>
 </p>
 
+<p align="center">
+  <a href="https://ragvue-diagnostic.streamlit.app/">
+    <img src="https://img.shields.io/badge/🚀_Live_Demo-Streamlit_App-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" alt="Try RAGVue Live"/>
+  </a>
+</p>
+
 RAGVue is a **reference-free** evaluation framework for **Retrieval-Augmented Generation (RAG)** systems that goes beyond single scores.  
 It provides **interpretable diagnostics** across **retrieval**, **answer quality**, and **factual grounding**, helping you pinpoint *why* a RAG output failed (retrieval vs generation vs grounding).
 
