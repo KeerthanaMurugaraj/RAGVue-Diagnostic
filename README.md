@@ -1,12 +1,19 @@
+<h1 align="center">RAGVue</h1>
 <p align="center">
-  <img src="assets/logo.png" alt="RAGVue logo" width="700"/>
+  <strong>Reference-Free &amp; Explainable Diagnostics for RAG Systems</strong>
 </p>
 
 <p align="center">
   <a href="https://ragvue-diagnostic.streamlit.app/">
-    <img src="https://img.shields.io/badge/🚀_Live_Demo-Streamlit_App-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" alt="Try RAGVue Live"/>
+    <img src="https://img.shields.io/badge/Live_Demo-Streamlit-FF4B4B?style=flat-square&labelColor=1e293b&logo=streamlit&logoColor=white" alt="Live Demo"/>
   </a>
+  <img src="https://img.shields.io/badge/RAG_Evaluation-Reference--Free-6366f1?style=flat-square&labelColor=1e293b" alt="RAG Evaluation"/>
+  <img src="https://img.shields.io/badge/Explainable_Metrics-22_Diagnostics-0d9488?style=flat-square&labelColor=1e293b" alt="Explainable Metrics"/>
+  <img src="https://img.shields.io/badge/Judges-OpenAI_%C2%B7_Claude_%C2%B7_Ministral_%C2%B7_Qwen-0284c7?style=flat-square&labelColor=1e293b" alt="Supported Judges"/>
+  <img src="https://img.shields.io/badge/License-Apache_2.0-475569?style=flat-square&labelColor=1e293b" alt="License"/>
 </p>
+
+https://github.com/user-attachments/assets/ae38085b-5fad-4d5b-8f4d-9ceb16420e3a
 
 RAGVue is a **reference-free** evaluation framework for **Retrieval-Augmented Generation (RAG)** systems that goes beyond single scores.  
 It provides **interpretable diagnostics** across **retrieval**, **answer quality**, and **factual grounding**, helping you pinpoint *why* a RAG output failed (retrieval vs generation vs grounding).
@@ -393,14 +400,14 @@ For questions, please contact: [ragvue.license@gmail.com](mailto:ragvue.license@
 
 ### 📚 Citation
 
-Our demo paper has been accepted to **EACL 2026 (Demo Track)**.
+RAGVue has been accepted to **EACL 2026 (Demo Track)**.
 
 **Title:** *RAGVue: A Diagnostic View for Explainable and Automated Evaluation of Retrieval-Augmented Generation*  
 **Status:** Accepted (EACL 2026 Demo Track)  
 **Preprint:** https://arxiv.org/abs/2601.04196  
 **ACL Anthology:** https://aclanthology.org/2026.eacl-demo.35/
 
-If you use RAGVue in your research, please cite:
+If you use RAGVue in your research, please cite it:
 
 ```bibtex
 @inproceedings{murugaraj-etal-2026-ragvue,
@@ -420,6 +427,7 @@ If you use RAGVue in your research, please cite:
     pages = "512--526",
     ISBN = "979-8-89176-382-1",
   }
+
 
 
 
